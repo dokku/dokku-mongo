@@ -75,7 +75,9 @@ x-dokku:
   # the service holds, and on each one made later. Mongo makes a database the
   # first time it is written to, so making one only grants it. The names reach
   # mongosh through its environment rather than its script, so nothing in one
-  # is read as code.
+  # is read as code, and so does the admin password, which mongosh is given
+  # to log in with by the first script it runs rather than with -p, so that it
+  # never shows in the process list.
   databases:
     create:
       exec:
@@ -83,7 +85,7 @@ x-dokku:
         - -c
         - |
           set -e
-          mongosh --quiet -u admin -p "$ROOT_PASSWORD" --authenticationDatabase admin --eval "$1" admin >/dev/null
+          mongosh --quiet --eval 'db.getSiblingDB("admin").auth("admin", process.env.ROOT_PASSWORD)' --eval "$1" admin >/dev/null
         - dokku-mongo-create-database
         - |
           const auth = db.getSiblingDB(process.env.AUTH_DATABASE);
@@ -101,7 +103,7 @@ x-dokku:
         - -c
         - |
           set -e
-          mongosh --quiet -u admin -p "$ROOT_PASSWORD" --authenticationDatabase admin --eval "$1" admin >/dev/null
+          mongosh --quiet --eval 'db.getSiblingDB("admin").auth("admin", process.env.ROOT_PASSWORD)' --eval "$1" admin >/dev/null
         - dokku-mongo-destroy-database
         - |
           if (db.getSiblingDB(process.env.DATABASE).dropDatabase().ok !== 1) quit(1);
@@ -125,7 +127,7 @@ x-dokku:
         - -c
         - |
           set -e
-          mongosh --quiet -u admin -p "$ROOT_PASSWORD" --authenticationDatabase admin --eval "$1" admin >/dev/null
+          mongosh --quiet --eval 'db.getSiblingDB("admin").auth("admin", process.env.ROOT_PASSWORD)' --eval "$1" admin >/dev/null
         - dokku-mongo-create-user
         - |
           db.getSiblingDB(process.env.AUTH_DATABASE).createUser({
@@ -145,7 +147,7 @@ x-dokku:
         - -c
         - |
           set -e
-          mongosh --quiet -u admin -p "$ROOT_PASSWORD" --authenticationDatabase admin --eval "$1" admin >/dev/null
+          mongosh --quiet --eval 'db.getSiblingDB("admin").auth("admin", process.env.ROOT_PASSWORD)' --eval "$1" admin >/dev/null
         - dokku-mongo-destroy-user
         - |
           if (!db.getSiblingDB(process.env.AUTH_DATABASE).dropUser(process.env.USER_NAME)) quit(1);
@@ -159,7 +161,7 @@ x-dokku:
         - -c
         - |
           set -e
-          mongosh --quiet -u admin -p "$ROOT_PASSWORD" --authenticationDatabase admin --eval "$1" admin >/dev/null
+          mongosh --quiet --eval 'db.getSiblingDB("admin").auth("admin", process.env.ROOT_PASSWORD)' --eval "$1" admin >/dev/null
         - dokku-mongo-change-user-password
         - |
           db.getSiblingDB(process.env.AUTH_DATABASE).changeUserPassword(process.env.USER_NAME, process.env.NEW_PASSWORD);
@@ -188,7 +190,7 @@ x-dokku:
           - -c
           - |
             set -e
-            mongosh --quiet -u admin -p "$ROOT_PASSWORD" --authenticationDatabase admin \
+            mongosh --quiet --eval 'db.getSiblingDB("admin").auth("admin", process.env.ROOT_PASSWORD)' \
               --eval 'db.getSiblingDB(process.env.DATABASE).changeUserPassword(process.env.SERVICE_USER, process.env.NEW_PASSWORD)' \
               admin >/dev/null
             script="$1"
@@ -220,16 +222,13 @@ x-dokku:
         exec:
           - mongosh
           - --quiet
-          - -u
-          - admin
-          - -p
-          - "{{ .Secret.root_password }}"
-          - --authenticationDatabase
-          - admin
+          - --eval
+          - 'db.getSiblingDB("admin").auth("admin", process.env.ROOT_PASSWORD)'
           - --eval
           - db.getSiblingDB("admin").changeUserPassword("admin", process.env.NEW_PASSWORD)
           - admin
         env:
+          ROOT_PASSWORD: "{{ .Secret.root_password }}"
           NEW_PASSWORD: "{{ .NewSecret }}"
 
   # mongo's own, which the tool knows nothing about beyond how to run them
@@ -245,49 +244,61 @@ x-dokku:
         connect to the {{.Title}} service as the admin user
         > NOTE: the admin user acts across every database, where the service user is limited to the one the service was created with
         dokku {{.Command "connect-admin"}} lollipop
+      # logged in by the script mongosh runs before it hands over its shell,
+      # rather than with -p, so that the password never shows in the process
+      # list. A login that fails ends the command rather than leaving a shell
+      # that can do nothing
       exec:
         - mongosh
-        - -u
-        - admin
-        - -p
-        - "{{ .Secret.root_password }}"
-        - --authenticationDatabase
-        - admin
+        - --shell
+        - --eval
+        - void db.getSiblingDB("admin").auth("admin", process.env.ROOT_PASSWORD)
         - "{{ .ServiceName }}"
       env:
+        ROOT_PASSWORD: "{{ .Secret.root_password }}"
         LANG: C.UTF-8
         LC_ALL: C.UTF-8
 
   commands:
+    # logged in as connect-admin is, with the account and the database it was
+    # made in read from the environment as well, so nothing in them is read as
+    # code
     connect:
       exec:
         - mongosh
-        - -u
-        - "{{ .Username }}"
-        - -p
-        - "{{ .Password }}"
-        - --authenticationDatabase
-        - "{{ .DefaultDatabase }}"
+        - --shell
+        - --eval
+        - void db.getSiblingDB(process.env.AUTH_DATABASE).auth(process.env.MONGO_USER, process.env.MONGO_PASSWORD)
         - "{{ .Database }}"
       env:
+        AUTH_DATABASE: "{{ .DefaultDatabase }}"
+        MONGO_USER: "{{ .Username }}"
+        MONGO_PASSWORD: "{{ .Password }}"
         LANG: C.UTF-8
         LC_ALL: C.UTF-8
 
+    # mongodump and mongorestore take a password on their command line or in a
+    # config file, so it is written to them as one on a descriptor, which
+    # keeps it out of the process list and off the disk both. The rest of
+    # their arguments, and any extra ones, follow the script as its own.
     export:
       extra_args: true
       exec:
-        - mongodump
+        - bash
+        - -c
+        - |
+          exec mongodump --config /dev/fd/3 --username "$DUMP_USER" --authenticationDatabase "$AUTH_DATABASE" "$@" \
+            3<<<"password: '${DUMP_PASSWORD//\'/\'\'}'"
+        - dokku-mongo-export
         - -d
         - "{{ .Database }}"
-        - -u
-        - "{{ .ServiceName }}"
-        - -p
-        - "{{ .Secret.password }}"
-        - --authenticationDatabase
-        - "{{ .DefaultDatabase }}"
         - --quiet
         - --gzip
         - --archive
+      env:
+        DUMP_USER: "{{ .ServiceName }}"
+        DUMP_PASSWORD: "{{ .Secret.password }}"
+        AUTH_DATABASE: "{{ .DefaultDatabase }}"
 
       # every database, as the admin account reset uses, since the service's
       # own account can only read the database it was made in. mongodump has
@@ -296,28 +307,34 @@ x-dokku:
       all_databases:
         extra_args: true
         exec:
-          - mongodump
-          - -u
-          - admin
-          - -p
-          - "{{ .Secret.root_password }}"
-          - --authenticationDatabase
-          - admin
+          - bash
+          - -c
+          - |
+            exec mongodump --config /dev/fd/3 --username "$DUMP_USER" --authenticationDatabase "$AUTH_DATABASE" "$@" \
+              3<<<"password: '${DUMP_PASSWORD//\'/\'\'}'"
+          - dokku-mongo-export
           - --quiet
           - --gzip
           - --archive
+        env:
+          DUMP_USER: admin
+          DUMP_PASSWORD: "{{ .Secret.root_password }}"
+          AUTH_DATABASE: admin
 
     import:
       extra_args: true
       stdin: true
+      env:
+        DUMP_USER: "{{ .ServiceName }}"
+        DUMP_PASSWORD: "{{ .Secret.password }}"
+        AUTH_DATABASE: "{{ .DefaultDatabase }}"
       exec:
-        - mongorestore
-        - -u
-        - "{{ .ServiceName }}"
-        - -p
-        - "{{ .Secret.password }}"
-        - --authenticationDatabase
-        - "{{ .DefaultDatabase }}"
+        - bash
+        - -c
+        - |
+          exec mongorestore --config /dev/fd/3 --username "$DUMP_USER" --authenticationDatabase "$AUTH_DATABASE" "$@" \
+            3<<<"password: '${DUMP_PASSWORD//\'/\'\'}'"
+        - dokku-mongo-import
         - --gzip
         - --archive
         # without this a restore inserts alongside what is already there and
@@ -339,14 +356,17 @@ x-dokku:
       all_databases:
         extra_args: true
         stdin: true
+        env:
+          DUMP_USER: admin
+          DUMP_PASSWORD: "{{ .Secret.root_password }}"
+          AUTH_DATABASE: admin
         exec:
-          - mongorestore
-          - -u
-          - admin
-          - -p
-          - "{{ .Secret.root_password }}"
-          - --authenticationDatabase
-          - admin
+          - bash
+          - -c
+          - |
+            exec mongorestore --config /dev/fd/3 --username "$DUMP_USER" --authenticationDatabase "$AUTH_DATABASE" "$@" \
+              3<<<"password: '${DUMP_PASSWORD//\'/\'\'}'"
+          - dokku-mongo-import
           - --gzip
           - --archive
           - --drop
@@ -366,16 +386,13 @@ x-dokku:
       exec:
         - mongosh
         - --quiet
-        - -u
-        - admin
-        - -p
-        - "{{ .Secret.root_password }}"
-        - --authenticationDatabase
-        - admin
-        - "{{ .Database }}"
+        - --eval
+        - 'db.getSiblingDB("admin").auth("admin", process.env.ROOT_PASSWORD)'
         - --eval
         - "if (db.dropDatabase().ok !== 1) quit(1)"
+        - "{{ .Database }}"
       env:
+        ROOT_PASSWORD: "{{ .Secret.root_password }}"
         LANG: C.UTF-8
         LC_ALL: C.UTF-8
 
