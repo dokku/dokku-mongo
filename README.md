@@ -1,6 +1,6 @@
 # dokku mongo [![Build Status](https://img.shields.io/github/actions/workflow/status/dokku/dokku-mongo/ci.yml?branch=master&style=flat-square "Build Status")](https://github.com/dokku/dokku-mongo/actions/workflows/ci.yml?query=branch%3Amaster) [![IRC Network](https://img.shields.io/badge/irc-libera-blue.svg?style=flat-square "IRC Libera")](https://webchat.libera.chat/?channels=dokku)
 
-Official mongo plugin for dokku. Currently defaults to installing [mongo 9.0.8](https://hub.docker.com/_/mongo/).
+Official mongo plugin for dokku. Currently defaults to installing [mongo 9.0.9](https://hub.docker.com/_/mongo/).
 
 ## Requirements
 
@@ -115,7 +115,7 @@ dokku mongo:create lollipop
 You can also specify the image and image version to use for the service. It *must* be compatible with the mongo image.
 
 ```shell
-dokku mongo:create lollipop --image "mongo" --image-version "9.0.8"
+dokku mongo:create lollipop --image "mongo" --image-version "9.0.9"
 ```
 
 An image other than mongo has no version to fall back on, because the version this plugin pins belongs to mongo, so name one alongside it.
